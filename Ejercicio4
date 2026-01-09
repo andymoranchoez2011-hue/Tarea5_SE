@@ -1,0 +1,147 @@
+#include <Arduino.h>
+
+#define UART2_TX 17
+#define UART2_RX 16
+#define LED_PIN  2
+
+HardwareSerial U2(2);
+
+struct CmdMsg { char text[64]; };
+QueueHandle_t qCmd;
+
+volatile bool led_state = false;
+volatile uint32_t cmd_count = 0;
+
+
+void sendOut(const char *msg) {
+  U2.print(msg);
+  Serial.print(msg);   
+}
+
+
+int readAnyChar() {
+  if (U2.available()) return U2.read();      
+  if (Serial.available()) return Serial.read(); 
+  return -1;
+}
+
+void taskUartRx(void *p) {
+  (void)p;
+  char line[64];
+  int idx = 0;
+  uint32_t lastCharMs = 0;
+
+  sendOut("UART2+FreeRTOS listo. Comandos: status, led on, led off, info, reset\n");
+
+  while (true) {
+    int r;
+    bool gotChar = false;
+
+    while ((r = readAnyChar()) != -1) {
+      gotChar = true;
+      lastCharMs = millis();
+      char c = (char)r;
+
+      if (c == '\n' || c == '\r') {
+        if (idx > 0) {
+          line[idx] = 0;
+          CmdMsg msg;
+          strncpy(msg.text, line, sizeof(msg.text));
+          msg.text[sizeof(msg.text) - 1] = 0;
+          xQueueSend(qCmd, &msg, 0);
+          idx = 0;
+        }
+      } else if (idx < (int)sizeof(line) - 1) {
+        line[idx++] = c;
+      }
+    }
+
+    
+    if (idx > 0 && !gotChar && (millis() - lastCharMs) > 120) {
+      line[idx] = 0;
+      CmdMsg msg;
+      strncpy(msg.text, line, sizeof(msg.text));
+      msg.text[sizeof(msg.text) - 1] = 0;
+      xQueueSend(qCmd, &msg, 0);
+      idx = 0;
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
+void taskCmdExec(void *p) {
+  (void)p;
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+
+  CmdMsg msg;
+  while (true) {
+    if (xQueueReceive(qCmd, &msg, portMAX_DELAY) == pdTRUE) {
+      cmd_count++;
+
+      if (!strcmp(msg.text, "status")) {
+        char out[96];
+        snprintf(out, sizeof(out), "STATUS: led=%s, cmd_count=%lu\n",
+                 led_state ? "ON" : "OFF", (unsigned long)cmd_count);
+        sendOut(out);
+
+      } else if (!strcmp(msg.text, "led on")) {
+        led_state = true;
+        digitalWrite(LED_PIN, HIGH);
+        sendOut("OK: LED ON\n");
+
+      } else if (!strcmp(msg.text, "led off")) {
+        led_state = false;
+        digitalWrite(LED_PIN, LOW);
+        sendOut("OK: LED OFF\n");
+
+      } else if (!strcmp(msg.text, "info")) {
+        char out[140];
+        snprintf(out, sizeof(out),
+                 "INFO: UART2 TX=%d RX=%d, cmd_count=%lu\n",
+                 UART2_TX, UART2_RX, (unsigned long)cmd_count);
+        sendOut(out);
+
+      } else if (!strcmp(msg.text, "reset")) {
+        cmd_count = 0;
+        led_state = false;
+        digitalWrite(LED_PIN, LOW);
+        sendOut("OK: variables reiniciadas (no MCU)\n");
+
+      } else {
+        sendOut("ERR: comando no reconocido\n");
+      }
+    }
+  }
+}
+
+void taskReporter(void *p) {
+  (void)p;
+  while (true) {
+    char out[120];
+    snprintf(out, sizeof(out), "[Periodic] led=%s, cmd_count=%lu, uptime=%lu ms\n",
+             led_state ? "ON" : "OFF",
+             (unsigned long)cmd_count,
+             (unsigned long)millis());
+    sendOut(out);
+    vTaskDelay(pdMS_TO_TICKS(3000));
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  
+  U2.begin(115200, SERIAL_8N1, UART2_RX, UART2_TX);
+
+  qCmd = xQueueCreate(8, sizeof(CmdMsg));
+
+  xTaskCreatePinnedToCore(taskUartRx,   "uart_rx",   4096, NULL, 3, NULL, 0);
+  xTaskCreatePinnedToCore(taskCmdExec,  "cmd_exec",  4096, NULL, 2, NULL, 1);
+  xTaskCreatePinnedToCore(taskReporter, "reporter",  3072, NULL, 1, NULL, 1);
+}
+
+void loop() {
+  vTaskDelay(pdMS_TO_TICKS(1000));
+}
