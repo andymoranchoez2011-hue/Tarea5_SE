@@ -1,0 +1,61 @@
+#include <Arduino.h>
+#include "esp_sleep.h"
+#include "driver/rtc_io.h"
+
+#define LED_PIN 2
+#define BTN_PIN 33
+
+#define ACTIVE_MS 5000
+#define SLEEP_US  (10ULL * 1000000ULL)
+
+RTC_DATA_ATTR uint32_t bootCount = 0;
+
+void setup() {
+  Serial.begin(115200);
+  delay(300);
+
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BTN_PIN, INPUT_PULLUP);
+
+  bootCount++;
+  Serial.println("\n  EJERCICIO 3: Deep Sleep");
+  Serial.print("Boot count: ");
+  Serial.println(bootCount);
+
+  // Causa de wakeup
+  esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+  Serial.print("Wakeup cause: ");
+  if (cause == ESP_SLEEP_WAKEUP_TIMER) Serial.println("TIMER");
+  else if (cause == ESP_SLEEP_WAKEUP_EXT0) Serial.println("BOTON (EXT0)");
+  else Serial.println("POWER ON / RESET / OTRA");
+
+  // Wakeup por timer 
+  esp_sleep_enable_timer_wakeup(SLEEP_US);
+
+  // Wakeup por boton (EXT0)
+  rtc_gpio_deinit((gpio_num_t)BTN_PIN);
+  rtc_gpio_pullup_en((gpio_num_t)BTN_PIN);
+  rtc_gpio_pulldown_dis((gpio_num_t)BTN_PIN);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)BTN_PIN, 0);
+
+  // Activo
+  Serial.println("Estado: ACTIVO (LED parpadeando)");
+  uint32_t t0 = millis();
+  while (millis() - t0 < ACTIVE_MS) {
+    digitalWrite(LED_PIN, HIGH); delay(120);
+    digitalWrite(LED_PIN, LOW);  delay(220);
+  }
+
+  // Dormir
+  Serial.println("Estado: DEEP SLEEP");
+  Serial.println("Despertara por TIMER o BOTON.\n");
+  Serial.flush();
+  digitalWrite(LED_PIN, LOW);
+  delay(80);
+
+  esp_deep_sleep_start();
+}
+
+void loop() {
+  // No se ejecuta
+}
