@@ -1,0 +1,136 @@
+#include <stdio.h>
+#include <string.h>
+#include <inttypes.h>
+
+#include "driver/uart.h"
+#include "driver/gpio.h"
+#include "esp_rom_sys.h"
+
+// Se trabaja solo con UART2 (pines 17 TX y 16 RX)
+#define UART_PORT   UART_NUM_2
+#define UART_TX_PIN GPIO_NUM_17
+#define UART_RX_PIN GPIO_NUM_16
+#define BAUDRATE    115200
+
+// LED 
+#define LED_PIN     GPIO_NUM_2
+
+static bool led_state = false;
+static uint32_t cmd_counter = 0;
+
+// Enviar texto por UART2
+static void u2_send(const char *s) {
+  uart_write_bytes(UART_PORT, s, (int)strlen(s));
+}
+
+// Respuesta rápida para el comando "status"
+static void reply_status() {
+  char out[96];
+  snprintf(out, sizeof(out),
+           "STATUS: led=%s, cmd_count=%" PRIu32 "\r\n",
+           led_state ? "ON" : "OFF", cmd_counter);
+  u2_send(out);
+}
+
+// Respuesta para el comando "info" (parámetros básicos del puerto y contador)
+static void reply_info() {
+  char out[140];
+  snprintf(out, sizeof(out),
+           "INFO: port=UART2, baud=%d, TX=%d, RX=%d, cmd_count=%" PRIu32 "\r\n",
+           BAUDRATE, (int)UART_TX_PIN, (int)UART_RX_PIN, cmd_counter);
+  u2_send(out);
+}
+
+// Aquí se interpreta el texto recibido y se ejecuta la acción correspondiente
+static void exec_cmd(const char *cmd) {
+  cmd_counter++;
+
+  if (strcmp(cmd, "status") == 0) {
+    reply_status();
+
+  } else if (strcmp(cmd, "led on") == 0) {
+    led_state = true;
+    gpio_set_level(LED_PIN, 1);
+    u2_send("OK: LED ON\r\n");
+
+  } else if (strcmp(cmd, "led off") == 0) {
+    led_state = false;
+    gpio_set_level(LED_PIN, 0);
+    u2_send("OK: LED OFF\r\n");
+
+  } else if (strcmp(cmd, "info") == 0) {
+    reply_info();
+
+  } else if (strcmp(cmd, "reset") == 0) {
+    // Reinicio solo de variables internas (no reinicia el ESP32)
+    cmd_counter = 0;
+    led_state = false;
+    gpio_set_level(LED_PIN, 0);
+    u2_send("OK: variables reiniciadas (no MCU)\r\n");
+
+  } else {
+    u2_send("ERR: comando no reconocido\r\n");
+  }
+}
+
+extern "C" void app_main(void) {
+  // Configuración del LED como salida
+  gpio_config_t io = {};
+  io.pin_bit_mask = 1ULL << LED_PIN;
+  io.mode = GPIO_MODE_OUTPUT;
+  io.pull_up_en = GPIO_PULLUP_DISABLE;
+  io.pull_down_en = GPIO_PULLDOWN_DISABLE;
+  io.intr_type = GPIO_INTR_DISABLE;
+  gpio_config(&io);
+  gpio_set_level(LED_PIN, 0);
+
+  // Configuracion del UART2 con el baudrate indicado y asignacion sus pines
+  uart_config_t cfg = {};
+  cfg.baud_rate = BAUDRATE;
+  cfg.data_bits = UART_DATA_8_BITS;
+  cfg.parity    = UART_PARITY_DISABLE;
+  cfg.stop_bits = UART_STOP_BITS_1;
+  cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
+
+  uart_param_config(UART_PORT, &cfg);
+  uart_set_pin(UART_PORT, UART_TX_PIN, UART_RX_PIN,
+               UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+
+  // Buffer RX interno del driver (suficiente para comandos cortos)
+  uart_driver_install(UART_PORT, 1024, 0, 0, NULL, 0);
+
+  u2_send("UART2 listo. Comandos: status | led on | led off | info | reset\r\n");
+
+  // Vamos armando el comando carácter por carácter hasta que llegue Enter
+  uint8_t rx[128];
+  char line[64];
+  int idx = 0;
+
+  while (true) {
+    // Lectura no bloqueante: si no llega nada, regresa 0 y seguimos
+    int n = uart_read_bytes(UART_PORT, rx, sizeof(rx), 0);
+
+    if (n > 0) {
+      for (int i = 0; i < n; i++) {
+        char c = (char)rx[i];
+
+        // Enter (CR o LF) cierra el comando
+        if (c == '\n' || c == '\r') {
+          if (idx > 0) {
+            line[idx] = 0;
+            exec_cmd(line);
+            idx = 0;
+          }
+        } else {
+          // Guardamos mientras haya espacio
+          if (idx < (int)sizeof(line) - 1) {
+            line[idx++] = c;
+          }
+        }
+      }
+    }
+
+    // Pequeña pausa para no gastar CPU de más
+    esp_rom_delay_us(20000);
+  }
+}
