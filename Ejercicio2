@@ -1,0 +1,45 @@
+#include <Arduino.h>
+
+#define LED_PIN 2
+
+volatile uint32_t fake_sensor = 0;
+
+void taskSensor(void *p) {            // tiene prioridad alta
+  (void)p;
+  while (true) {
+    fake_sensor = (millis() / 1000) % 100; // “sensor” virtual 0-99 (simulado)
+    vTaskDelay(pdMS_TO_TICKS(200));
+  }
+}
+
+void taskLed(void *p) {               // prioridad media
+  (void)p;
+  pinMode(LED_PIN, OUTPUT);
+  while (true) {
+    digitalWrite(LED_PIN, !digitalRead(LED_PIN));
+    vTaskDelay(pdMS_TO_TICKS(500));   // frecuencia distinta
+  }
+}
+
+void taskReport(void *p) {            // prioridad baja
+  (void)p;
+  while (true) {
+    Serial.printf("Report: sensor=%lu, uptime=%lu ms\n",
+                  (unsigned long)fake_sensor,
+                  (unsigned long)millis());
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  // PinnedToCore para demostrar multicore 
+  xTaskCreatePinnedToCore(taskSensor, "sensor", 2048, NULL, 3, NULL, 0);
+  xTaskCreatePinnedToCore(taskLed,    "led",    2048, NULL, 2, NULL, 1);
+  xTaskCreatePinnedToCore(taskReport, "report", 2048, NULL, 1, NULL, 1);
+}
+
+void loop() {
+  // El "loop" va vacio debido a que FreeRTOS maneja todo
+  vTaskDelay(pdMS_TO_TICKS(1000));
+}
